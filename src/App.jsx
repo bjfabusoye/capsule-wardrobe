@@ -23,7 +23,9 @@ const T = {
   dark:"#2c2420", mid:"#8a7060", light:"#e8e0d5", border:"#ede5d8",
 };
 
-// ─── Defaults ─────────────────────────────────────────────────────────────────
+// ─── Persistence helpers ──────────────────────────────────────────────────────
+const STORAGE_KEYS = { pieces: "cw_pieces", garments: "cw_garments", ids: "cw_ids" };
+
 const DEFAULT_PIECES = [
   { id:1, name:"White T-Shirt",           category:"Tops",      season:"All Season",  status:"Want", notes:"Crisp, heavyweight cotton", color:"#f0ede8", image:null },
   { id:2, name:"Straight-Leg Dark Jeans", category:"Bottoms",   season:"All Season",  status:"Want", notes:"High waist, versatile",     color:"#2c3e50", image:null },
@@ -34,6 +36,36 @@ const DEFAULT_GARMENTS = [
   { id:2, pieceId:1, name:"Organic Cotton Tee", store:"H&M",        price:"$12",  status:"Cart",        url:"https://hm.com",        notes:"Budget option" },
   { id:3, pieceId:2, name:"Barrel-Leg Jean",    store:"Madewell",   price:"$138", status:"Cart",        url:"https://madewell.com",  notes:"Perfect wash, 27 inseam" },
 ];
+
+function loadState() {
+  try {
+    const pieces   = JSON.parse(localStorage.getItem(STORAGE_KEYS.pieces));
+    const garments = JSON.parse(localStorage.getItem(STORAGE_KEYS.garments));
+    const ids      = JSON.parse(localStorage.getItem(STORAGE_KEYS.ids));
+    return {
+      pieces:        pieces   || DEFAULT_PIECES,
+      garments:      garments || DEFAULT_GARMENTS,
+      nextPieceId:   ids?.nextPieceId   ?? 4,
+      nextGarmentId: ids?.nextGarmentId ?? 10,
+    };
+  } catch {
+    return { pieces: DEFAULT_PIECES, garments: DEFAULT_GARMENTS, nextPieceId: 4, nextGarmentId: 10 };
+  }
+}
+
+function saveState(pieces, garments, nextPieceId, nextGarmentId) {
+  try {
+    localStorage.setItem(STORAGE_KEYS.pieces,   JSON.stringify(pieces));
+    localStorage.setItem(STORAGE_KEYS.garments, JSON.stringify(garments));
+    localStorage.setItem(STORAGE_KEYS.ids,      JSON.stringify({ nextPieceId, nextGarmentId }));
+  } catch (e) {
+    console.warn("Could not save to localStorage:", e);
+  }
+}
+
+const _saved = loadState();
+let nextPieceId   = _saved.nextPieceId;
+let nextGarmentId = _saved.nextGarmentId;
 
 // ─── Shared helpers ───────────────────────────────────────────────────────────
 const iStyle = {
@@ -55,6 +87,7 @@ function parsePrice(str) {
 function fmtTotal(num) {
   return "$" + num.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g,",");
 }
+
 function Field({ label, children }) {
   return (
     <div>
@@ -64,13 +97,22 @@ function Field({ label, children }) {
   );
 }
 function PriceInput({ value, onChange }) {
+  // Strip everything except digits and a single decimal point, then prefix with $
   const handle = e => {
     const raw = e.target.value.replace(/[^0-9.]/g, "");
+    // Allow only one decimal point
     const parts = raw.split(".");
     const clean = parts.length > 2 ? parts[0] + "." + parts.slice(1).join("") : raw;
     onChange(clean === "" ? "" : "$" + clean);
   };
-  return <input value={value} onChange={handle} placeholder="$0.00" style={iStyle} />;
+  return (
+    <input
+      value={value}
+      onChange={handle}
+      placeholder="$0.00"
+      style={iStyle}
+    />
+  );
 }
 function StatusBadge({ status, colors, onClick }) {
   const c = colors[status] || colors[Object.keys(colors)[0]];
@@ -102,6 +144,8 @@ function ModalActions({ onSave, onCancel, label }) {
     </div>
   );
 }
+
+// ─── Piece thumbnail ──────────────────────────────────────────────────────────
 function PieceThumb({ piece, size = 36 }) {
   return piece.image
     ? <img src={piece.image} alt={piece.name} style={{ width:size, height:size, borderRadius:"50%", objectFit:"cover", border:"2px solid rgba(0,0,0,0.08)", flexShrink:0 }} />
@@ -114,67 +158,44 @@ const ACTIVE_STATUSES = new Set(["Considering","Cart"]);
 // ROOT
 // ═══════════════════════════════════════════════════════════════════════════════
 export default function CapsuleWardrobe() {
-  const [pieces,   setPieces]   = useState(DEFAULT_PIECES);
-  const [garments, setGarments] = useState(DEFAULT_GARMENTS);
-  const [page,     setPage]     = useState("home");
+  const [pieces,   setPieces]   = useState(_saved.pieces);
+  const [garments, setGarments] = useState(_saved.garments);
+  const [page, setPage]         = useState("home");
   const [activePieceId, setActivePieceId] = useState(null);
-  const [ready,    setReady]    = useState(false);
 
-  const nextPieceIdRef   = useRef(4);
-  const nextGarmentIdRef = useRef(10);
-
-  // Load from disk on mount
+  // Persist whenever pieces or garments change
   useEffect(() => {
-    const api = window.electronAPI;
-    if (!api) {
-      console.warn("electronAPI not available — running without persistence");
-      setReady(true);
-      return;
-    }
-    api.loadData().then(saved => {
-      if (saved) {
-        if (saved.pieces)        setPieces(saved.pieces);
-        if (saved.garments)      setGarments(saved.garments);
-        if (saved.nextPieceId)   nextPieceIdRef.current   = saved.nextPieceId;
-        if (saved.nextGarmentId) nextGarmentIdRef.current = saved.nextGarmentId;
-      }
-      setReady(true);
-    }).catch(() => setReady(true));
-  }, []);
+    saveState(pieces, garments, nextPieceId, nextGarmentId);
+  }, [pieces, garments]);
 
-  // Save to disk on every change, but only after initial load
-  useEffect(() => {
-    if (!ready) return;
-    if (!window.electronAPI) return;
-    window.electronAPI.saveData({
-      pieces,
-      garments,
-      nextPieceId:   nextPieceIdRef.current,
-      nextGarmentId: nextGarmentIdRef.current,
-    });
-  }, [pieces, garments, ready]);
+  const addPiece         = p   => { const id = nextPieceId++; setPieces(prev => [...prev, {...p, id}]); };
+  const editPiece        = p   => setPieces(prev => prev.map(x => x.id===p.id ? p : x));
+  const deletePiece      = id  => { setPieces(prev=>prev.filter(x=>x.id!==id)); setGarments(prev=>prev.filter(g=>g.pieceId!==id)); };
+  const cyclePieceStatus = id  => setPieces(prev=>prev.map(x=>x.id===id?{...x,status:PIECE_STATUS[(PIECE_STATUS.indexOf(x.status)+1)%PIECE_STATUS.length]}:x));
 
-  const addPiece         = p  => { const id = nextPieceIdRef.current++; setPieces(prev => [...prev, {...p, id}]); };
-  const editPiece        = p  => setPieces(prev => prev.map(x => x.id===p.id ? p : x));
-  const deletePiece      = id => { setPieces(prev=>prev.filter(x=>x.id!==id)); setGarments(prev=>prev.filter(g=>g.pieceId!==id)); };
-  const cyclePieceStatus = id => setPieces(prev=>prev.map(x=>x.id===id?{...x,status:PIECE_STATUS[(PIECE_STATUS.indexOf(x.status)+1)%PIECE_STATUS.length]}:x));
-
+  // After any garment mutation, check if all remaining items for a piece
+  // are in "Ordered" or "Owned" — if so, auto-promote the piece.
+  // Pieces are never auto-demoted (vice versa rule).
   const maybeSyncPiece = (updatedGarments, pieceId) => {
     const remaining = updatedGarments.filter(g => g.pieceId === pieceId);
-    if (remaining.length === 0) return;
+    if (remaining.length === 0) return; // nothing to infer from
     const allDone = remaining.every(g => !ACTIVE_STATUSES.has(g.status));
     if (!allDone) return;
-    const targetStatus = remaining.every(g => g.status === "Owned") ? "Owned" : "Ordered";
+    const allOwned   = remaining.every(g => g.status === "Owned");
+    const targetStatus = allOwned ? "Owned" : "Ordered";
     setPieces(prev => prev.map(p => {
       if (p.id !== pieceId) return p;
+      // Only promote, never demote
       const currentIdx = PIECE_STATUS.indexOf(p.status);
       const targetIdx  = PIECE_STATUS.indexOf(targetStatus);
       return targetIdx > currentIdx ? {...p, status: targetStatus} : p;
     }));
   };
 
-  const addGarment    = g  => { const id = nextGarmentIdRef.current++; setGarments(prev => [...prev, {...g, id}]); };
-  const editGarment   = g  => setGarments(prev => prev.map(x => x.id===g.id ? g : x));
+  const addGarment   = g => { const id = nextGarmentId++; setGarments(prev => [...prev, {...g, id}]); };
+  const editGarment  = g => setGarments(prev => prev.map(x => x.id===g.id ? g : x));
+
+  // Truly removes — deleted items are gone and do not factor into any sync
   const deleteGarment = id => setGarments(prev => prev.filter(x => x.id !== id));
 
   const cycleGarmentStatus = id => setGarments(prev => {
@@ -191,23 +212,21 @@ export default function CapsuleWardrobe() {
     return next;
   });
 
+  // Bulk-set multiple garments to a status in one pass, then sync all affected pieces
   const bulkSetGarmentStatus = (ids, status) => setGarments(prev => {
     const idSet = new Set(ids);
     const next = prev.map(x => idSet.has(x.id) ? {...x, status} : x);
     const affectedPieceIds = [...new Set(prev.filter(x=>idSet.has(x.id)).map(x=>x.pieceId))];
+    // Use a microtask so setPieces sees the already-committed garments state
     setTimeout(() => affectedPieceIds.forEach(pid => maybeSyncPiece(next, pid)), 0);
     return next;
   });
-
   const cartItems = garments.filter(g => g.status === "Cart");
   const cartCount = cartItems.length;
 
   const openPiece = id => { setActivePieceId(id); setPage("piece"); };
-  const goHome    = ()  => { setPage("home"); setActivePieceId(null); };
-  const goCart    = ()  => setPage("cart");
-
-  // Blank screen while loading from disk
-  if (!ready) return <div style={{ minHeight:"100vh", background:T.bg }} />;
+  const goHome    = () => { setPage("home"); setActivePieceId(null); };
+  const goCart    = () => setPage("cart");
 
   if (page === "cart") {
     return <CartPage pieces={pieces} garments={garments} cartItems={cartItems} onBack={goHome} onCycleGarment={cycleGarmentStatus} onSetGarmentStatus={setGarmentStatus} onBulkSetStatus={bulkSetGarmentStatus} onDeleteGarment={deleteGarment} />;
@@ -234,7 +253,7 @@ export default function CapsuleWardrobe() {
   );
 }
 
-// ─── Cart Button ──────────────────────────────────────────────────────────────
+// ─── Cart Button (shared) ─────────────────────────────────────────────────────
 function CartBtn({ count, onClick }) {
   return (
     <button onClick={onClick} style={{ display:"flex", alignItems:"center", gap:8, background:"transparent", border:`1px solid rgba(200,168,130,0.5)`, color:T.accent, padding:"10px 18px", fontSize:12, fontFamily:"Georgia,serif", letterSpacing:"0.12em", cursor:"pointer", textTransform:"uppercase", position:"relative" }}>
@@ -280,6 +299,7 @@ function HomePage({ pieces, garments, cartCount, onOpenPiece, onGoCart, onAddPie
 
   return (
     <div style={{ minHeight:"100vh", background:T.bg, fontFamily:"'Georgia',serif", color:T.dark }}>
+      {/* Header */}
       <div style={{ background:T.dark, padding:"32px 40px 28px", position:"relative", overflow:"hidden" }}>
         <div style={{ position:"absolute", inset:0, backgroundImage:"repeating-linear-gradient(45deg,transparent,transparent 20px,rgba(200,168,130,.04) 20px,rgba(200,168,130,.04) 21px)", pointerEvents:"none" }} />
         <div style={{ display:"flex", justifyContent:"space-between", alignItems:"flex-end", flexWrap:"wrap", gap:16 }}>
@@ -303,6 +323,7 @@ function HomePage({ pieces, garments, cartCount, onOpenPiece, onGoCart, onAddPie
         </div>
       </div>
 
+      {/* Filters */}
       <div style={{ padding:"18px 40px", background:T.card, borderBottom:`1px solid ${T.border}`, display:"flex", gap:10, flexWrap:"wrap", alignItems:"center" }}>
         <div style={{ fontSize:11, letterSpacing:"0.15em", color:T.mid, textTransform:"uppercase", marginRight:4 }}>Filter</div>
         {["All",...CATEGORIES].map(c=>(
@@ -319,6 +340,7 @@ function HomePage({ pieces, garments, cartCount, onOpenPiece, onGoCart, onAddPie
         </div>
       </div>
 
+      {/* Grid/List */}
       <div style={{ padding:"32px 40px" }}>
         {filtered.length===0 && (
           <div style={{ textAlign:"center", padding:"80px 0", color:T.mid }}>
@@ -337,6 +359,7 @@ function HomePage({ pieces, garments, cartCount, onOpenPiece, onGoCart, onAddPie
         )}
       </div>
 
+      {/* Modal */}
       {showForm && (
         <Modal title={editingPiece?"Edit Piece":"New Piece"} onClose={()=>setShowForm(false)}>
           <Field label="Name"><input value={form.name} onChange={e=>setForm({...form,name:e.target.value})} placeholder="e.g. White T-Shirt" style={iStyle} /></Field>
@@ -365,6 +388,7 @@ function HomePage({ pieces, garments, cartCount, onOpenPiece, onGoCart, onAddPie
               </div>
             </Field>
           </div>
+          {/* Image upload */}
           <Field label="Photo (optional — overrides color swatch)">
             <div style={{ display:"flex", alignItems:"center", gap:12 }}>
               {form.image && <img src={form.image} alt="" style={{ width:48, height:48, borderRadius:"50%", objectFit:"cover", border:`2px solid ${T.border}` }} />}
@@ -471,11 +495,13 @@ function PiecePage({ piece, garments, cartCount, onBack, onGoCart, onAddGarment,
 // CART PAGE
 // ═══════════════════════════════════════════════════════════════════════════════
 function CartPage({ pieces, garments, cartItems, onBack, onCycleGarment, onSetGarmentStatus, onBulkSetStatus, onDeleteGarment }) {
+  // Group cart items by pieceId
   const pieceIds = [...new Set(cartItems.map(g=>g.pieceId))];
   const total    = cartItems.reduce((sum,g)=>sum+parsePrice(g.price), 0);
 
   return (
     <div style={{ minHeight:"100vh", background:T.bg, fontFamily:"'Georgia',serif", color:T.dark }}>
+      {/* Header */}
       <div style={{ background:T.dark, padding:"28px 40px", position:"relative", overflow:"hidden" }}>
         <div style={{ position:"absolute", inset:0, backgroundImage:"repeating-linear-gradient(45deg,transparent,transparent 20px,rgba(200,168,130,.04) 20px,rgba(200,168,130,.04) 21px)", pointerEvents:"none" }} />
         <button onClick={onBack} style={{ background:"transparent", border:`1px solid rgba(200,168,130,0.4)`, color:T.accent, padding:"6px 14px", fontSize:11, letterSpacing:"0.15em", cursor:"pointer", fontFamily:"Georgia,serif", marginBottom:20, textTransform:"uppercase" }}>← Back to Wardrobe</button>
@@ -485,6 +511,7 @@ function CartPage({ pieces, garments, cartItems, onBack, onCycleGarment, onSetGa
             <h1 style={{ margin:0, fontSize:36, fontWeight:400, color:"#f8f5f0", letterSpacing:"-0.5px" }}>My Cart</h1>
             <div style={{ marginTop:8, fontSize:13, color:"#a09080" }}>{cartItems.length} item{cartItems.length!==1?"s":""} across {pieceIds.length} piece{pieceIds.length!==1?"s":""}</div>
           </div>
+          {/* Total */}
           <div style={{ textAlign:"right" }}>
             <div style={{ fontSize:11, letterSpacing:"0.2em", color:T.accent, textTransform:"uppercase", marginBottom:4 }}>Estimated Total</div>
             <div style={{ fontSize:34, fontWeight:400, color:"#f8f5f0", letterSpacing:"-0.5px" }}>{fmtTotal(total)}</div>
@@ -493,6 +520,7 @@ function CartPage({ pieces, garments, cartItems, onBack, onCycleGarment, onSetGa
         </div>
       </div>
 
+      {/* Empty */}
       {cartItems.length===0 && (
         <div style={{ textAlign:"center", padding:"80px 0", color:T.mid }}>
           <div style={{ fontSize:40, marginBottom:12 }}>🛒</div>
@@ -500,6 +528,7 @@ function CartPage({ pieces, garments, cartItems, onBack, onCycleGarment, onSetGa
         </div>
       )}
 
+      {/* Grouped by piece */}
       <div style={{ padding:"32px 40px", display:"flex", flexDirection:"column", gap:28 }}>
         {pieceIds.map(pid => {
           const piece      = pieces.find(p=>p.id===pid);
@@ -508,6 +537,7 @@ function CartPage({ pieces, garments, cartItems, onBack, onCycleGarment, onSetGa
           if (!piece) return null;
           return (
             <div key={pid} style={{ background:T.card, border:`1px solid ${T.border}`, overflow:"hidden" }}>
+              {/* Piece header */}
               <div style={{ padding:"18px 24px", background:"#faf7f2", borderBottom:`1px solid ${T.border}`, display:"flex", alignItems:"center", justifyContent:"space-between", flexWrap:"wrap", gap:12 }}>
                 <div style={{ display:"flex", alignItems:"center", gap:14 }}>
                   <PieceThumb piece={piece} size={34} />
@@ -521,10 +551,12 @@ function CartPage({ pieces, garments, cartItems, onBack, onCycleGarment, onSetGa
                   <div style={{ fontSize:20, color:T.dark, fontWeight:400 }}>{fmtTotal(pieceTotal)}</div>
                 </div>
               </div>
+              {/* Items */}
               <div style={{ display:"flex", flexDirection:"column" }}>
                 {pieceItems.map((g,i)=>(
                   <div key={g.id} style={{ padding:"16px 24px", display:"flex", alignItems:"center", gap:16, borderTop: i>0 ? `1px solid ${T.border}` : "none", flexWrap:"wrap" }}>
                     <div style={{ flex:1, minWidth:160 }}>
+                      {/* Clicking item name opens store URL */}
                       {g.url && g.url.startsWith("http") ? (
                         <a href={g.url} target="_blank" rel="noopener noreferrer"
                           style={{ fontSize:14, color:T.dark, textDecoration:"none", borderBottom:`1px solid ${T.accent}`, paddingBottom:1, cursor:"pointer" }}
@@ -547,14 +579,17 @@ function CartPage({ pieces, garments, cartItems, onBack, onCycleGarment, onSetGa
           );
         })}
 
+        {/* Grand total row */}
         {cartItems.length > 0 && (
           <div style={{ background:T.dark, padding:"22px 28px", display:"flex", justifyContent:"space-between", alignItems:"center", flexWrap:"wrap", gap:16 }}>
             <div style={{ display:"flex", gap:10 }}>
-              <button onClick={()=>onBulkSetStatus(cartItems.map(g=>g.id),"Considering")}
+              <button
+                onClick={()=>onBulkSetStatus(cartItems.map(g=>g.id),"Considering")}
                 style={{ padding:"10px 18px", background:"transparent", border:"1px solid rgba(200,168,130,0.3)", color:"#a09080", fontSize:11, fontFamily:"Georgia,serif", letterSpacing:"0.1em", cursor:"pointer", textTransform:"uppercase" }}>
                 Clear Cart
               </button>
-              <button onClick={()=>onBulkSetStatus(cartItems.map(g=>g.id),"Ordered")}
+              <button
+                onClick={()=>onBulkSetStatus(cartItems.map(g=>g.id),"Ordered")}
                 style={{ padding:"10px 18px", background:T.accent, border:"none", color:T.dark, fontSize:11, fontFamily:"Georgia,serif", letterSpacing:"0.1em", cursor:"pointer", fontWeight:600, textTransform:"uppercase" }}>
                 Mark All as Ordered
               </button>
@@ -570,7 +605,7 @@ function CartPage({ pieces, garments, cartItems, onBack, onCycleGarment, onSetGa
   );
 }
 
-// ─── Piece Card ───────────────────────────────────────────────────────────────
+// ─── Piece Card (home grid) ───────────────────────────────────────────────────
 function PieceCard({ piece, gCount, onOpen, onEdit, onDelete, onCycle }) {
   return (
     <div style={{ background:T.card, border:`1px solid ${T.border}`, display:"flex", flexDirection:"column", overflow:"hidden" }}>
@@ -601,7 +636,7 @@ function PieceCard({ piece, gCount, onOpen, onEdit, onDelete, onCycle }) {
   );
 }
 
-// ─── Piece Row ────────────────────────────────────────────────────────────────
+// ─── Piece Row (home list) ────────────────────────────────────────────────────
 function PieceRow({ piece, gCount, onOpen, onEdit, onDelete, onCycle }) {
   return (
     <div style={{ background:T.card, border:`1px solid ${T.border}`, padding:"14px 22px", display:"flex", alignItems:"center", gap:14 }}>
